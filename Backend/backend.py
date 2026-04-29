@@ -8,10 +8,19 @@ from flask import Flask, request, jsonify
 import requests
 import base64
 import json
+import re
+import logging
 from dotenv import load_dotenv
 
 # Load environment variables from .env file
 load_dotenv()
+
+# ==== إعداد الـ Logging ====
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
 
 # ==== إعداد الـ Flask app ====
 app = Flask(__name__)
@@ -109,23 +118,33 @@ def extract_cbc_values(image_bytes, api_key):
     try:
         response = requests.post(url, headers=headers, json=data)
         response.raise_for_status()
-        extracted_text = response.json()["candidates"][0]["content"]["parts"][0]["text"]
+        res_json = response.json()
 
-        if extracted_text.startswith("```json"):
-            extracted_text = extracted_text[len("```json"):].strip()
-        if extracted_text.endswith("```"):
-            extracted_text = extracted_text[:-3].strip()
+        if "candidates" not in res_json or not res_json["candidates"]:
+            logger.error(f"Unexpected Gemini response structure: {res_json}")
+            return {}, {}
+
+        extracted_text = res_json["candidates"][0]["content"]["parts"][0]["text"]
+        logger.info(f"Gemini Raw Extracted Text: {extracted_text}")
+
+        # Use regex to find JSON block in case of markdown or extra text
+        json_match = re.search(r'\{.*\}', extracted_text, re.DOTALL)
+        if json_match:
+            json_text = json_match.group(0)
+        else:
+            json_text = extracted_text
 
         try:
-            parsed_json = json.loads(extracted_text)
+            parsed_json = json.loads(json_text)
         except Exception as e:
-            print("❌ Could not parse JSON:", e)
+            logger.error(f"Could not parse JSON: {e}")
+            logger.error(f"Text attempted to parse: {json_text}")
             parsed_json = {}
 
         return parsed_json, parsed_json
 
     except Exception as e:
-        print("❌ Gemini extraction error:", e)
+        logger.error(f"Gemini extraction error: {e}")
         return {}, {}
 
 # ==== نقطة النهاية للتنبؤ من صورة CBC ====
@@ -180,6 +199,8 @@ def predict_from_image():
             confidence = float(torch.max(probs).item())
             pred_class = label_map[pred_class_idx]
 
+        logger.info(f"Prediction: {pred_class} (Confidence: {confidence:.4f})")
+
         return jsonify({
             "raw_json": raw_json,
             "cbc_values": cbc_values,
@@ -188,7 +209,7 @@ def predict_from_image():
         })
 
     except Exception as e:
-        print("❌ Exception:", e)
+        logger.error(f"Prediction error: {e}", exc_info=True)
         return jsonify({"error": str(e)}), 500
 
 @app.route('/health', methods=['GET'])
